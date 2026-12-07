@@ -25,6 +25,7 @@ add_compile_options(-Wall
 add_executable(${PROJECT_NAME}
         dispenser_controller.c
         dispenser_board.c
+        lora_telemetry.c
 )
 
 option(PILL_DISPENSER_ENABLE_LORA "Enable LoRaWAN for the bench demo" OFF)
