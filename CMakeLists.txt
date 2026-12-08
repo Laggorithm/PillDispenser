@@ -5,6 +5,7 @@ cmake_minimum_required(VERSION 3.12)
 set(PICO_BOARD pico_w)
 
 # Include build functions from Pico SDK
+#include(pico_sdk_import.cmake)
 include($ENV{PICO_SDK_PATH}/external/pico_sdk_import.cmake)
 
 # Set name of project (as PROJECT_NAME) and C/C++ standards
@@ -24,6 +25,7 @@ add_compile_options(-Wall
 # Tell CMake where to find the executable source file
 add_executable(${PROJECT_NAME}
         dispenser_controller.c
+        dispenser_board.c
         dispenser_board.c
 )
 
