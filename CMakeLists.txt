@@ -29,7 +29,9 @@ add_executable(${PROJECT_NAME}
         dispenser_board.c
 )
 
-option(PILL_DISPENSER_ENABLE_LORA "Enable LoRaWAN for the bench demo" OFF)
+target_compile_definitions(${PROJECT_NAME} PRIVATE PILL_DISPENSER_ENABLE_EEPROM)
+
+option(PILL_DISPENSER_ENABLE_LORA "Enable LoRaWAN for the bench demo" ON)
 if(PILL_DISPENSER_ENABLE_LORA)
     set(app_key "$ENV{PILL_DISPENSER_LORA_APP_KEY}")
     string(LENGTH "${app_key}" app_key_length)

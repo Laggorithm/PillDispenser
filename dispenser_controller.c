@@ -17,6 +17,7 @@ typedef enum {
     CALIBRATING,
     READY,
     DISPENSING,
+    RECOVERY_REQUIRED,
     FAULT
 } ControllerState;
 
@@ -48,6 +49,17 @@ static PendingMotion pending_motion;
 static DispenseOutcome last_outcome;
 static unsigned miss_blink_edges_remaining;
 static uint64_t next_blink_edge_at_ms;
+
+#ifdef PILL_DISPENSER_ENABLE_EEPROM
+typedef enum {
+    COMMIT_NONE, COMMIT_BOOT, COMMIT_BEFORE_MOTION, COMMIT_CALIBRATED, COMMIT_RESULT
+} CommitAction;
+enum { SNAPSHOT_SCHEMA_VERSION = 1 };
+static PersistentSnapshot snapshot;
+static CommitAction commit_action;
+static uint64_t boot_event_id, interrupted_event_id, empty_event_id;
+static bool recovery_required;
+#endif
 
 static void report_event(uint64_t event_id, const char *label
 #ifdef PILL_DISPENSER_ENABLE_LORA
@@ -99,7 +111,41 @@ static void schedule_next_dispense(uint64_t now_ms)
     next_dispense_at_ms = now_ms + dispense_interval_ms - elapsed % dispense_interval_ms;
 }
 
-static bool start_motion(BoardMotionKind motion_kind, uint64_t event_id, uint64_t now_ms)
+#ifdef PILL_DISPENSER_ENABLE_EEPROM
+static bool commit_state(CommitAction action, uint64_t now_ms)
+{
+    if (snapshot.sequence_number == UINT32_MAX || next_event_id > UINT32_MAX) {
+        enter_fault("EEPROM counters exhausted", now_ms);
+        return false;
+    }
+    ++snapshot.sequence_number;
+    snapshot.next_event_id = next_event_id;
+    snapshot.cycle_id = cycle_id;
+    snapshot.completed_moves = completed_moves;
+    if (board_begin_state_commit(&snapshot) != BOARD_COMMIT_ACCEPTED) {
+        enter_fault("EEPROM commit could not start", now_ms);
+        return false;
+    }
+    commit_action = action;
+    return true;
+}
+
+static void store_outcome(DispenseOutcome outcome)
+{
+    if (snapshot.dispense_log_count == DISPENSE_LOG_CAPACITY) {
+        for (size_t i = 1; i < DISPENSE_LOG_CAPACITY; ++i) {
+            snapshot.dispense_log[i - 1] = snapshot.dispense_log[i];
+        }
+        --snapshot.dispense_log_count;
+    }
+    snapshot.dispense_log[snapshot.dispense_log_count++] = (DispenseLogEntry){
+        .event_id = pending_motion.event_id, .cycle_id = cycle_id,
+        .slot = completed_moves, .outcome = (uint8_t)outcome
+    };
+}
+#endif
+
+static bool begin_board_motion(BoardMotionKind motion_kind, uint64_t event_id, uint64_t now_ms)
 {
     uint8_t target_slot = 0;
     if (motion_kind == BOARD_MOTION_DISPENSE) {
@@ -116,10 +162,22 @@ static bool start_motion(BoardMotionKind motion_kind, uint64_t event_id, uint64_
     return true;
 }
 
-static void finalize_dispense(DispenseOutcome outcome, uint64_t now_ms)
+static bool start_motion(BoardMotionKind motion_kind, uint64_t event_id, uint64_t now_ms)
 {
-    pending_motion.active = false;
-    ++completed_moves;
+#ifdef PILL_DISPENSER_ENABLE_EEPROM
+    snapshot.pending_motion_active = true;
+    snapshot.pending_motion_slot = motion_kind == BOARD_MOTION_CALIBRATE ? 0 : completed_moves + 1;
+    snapshot.pending_motion_event_id = event_id;
+    snapshot.resume_phase = motion_kind == BOARD_MOTION_CALIBRATE ?
+        RESUME_WAIT_CALIBRATION : RESUME_DISPENSING;
+    return commit_state(COMMIT_BEFORE_MOTION, now_ms);
+#else
+    return begin_board_motion(motion_kind, event_id, now_ms);
+#endif
+}
+
+static void publish_dispense(DispenseOutcome outcome, uint64_t now_ms)
+{
     if (outcome == MISSED_OUTCOME) {
         REPORT_EVENT(pending_motion.event_id, MISSED);
         board_set_led(BOARD_LED_SOLID, now_ms);
@@ -130,12 +188,126 @@ static void finalize_dispense(DispenseOutcome outcome, uint64_t now_ms)
     }
 
     if (completed_moves == SLOT_COUNT) {
+#ifdef PILL_DISPENSER_ENABLE_EEPROM
+        REPORT_EVENT(empty_event_id, EMPTY);
+#else
         REPORT_EVENT(next_event_id++, EMPTY);
+#endif
         if (miss_blink_edges_remaining == 0) {
             wait_for_calibration(now_ms);
         }
     }
 }
+
+static void finalize_dispense(DispenseOutcome outcome, uint64_t now_ms)
+{
+    pending_motion.active = false;
+    ++completed_moves;
+#ifdef PILL_DISPENSER_ENABLE_EEPROM
+    store_outcome(outcome);
+    snapshot.pending_motion_active = false;
+    snapshot.pending_motion_slot = 0;
+    snapshot.pending_motion_event_id = 0;
+    snapshot.resume_phase = completed_moves == SLOT_COUNT ?
+        RESUME_WAIT_CALIBRATION : RESUME_DISPENSING;
+    if (completed_moves == SLOT_COUNT) {
+        empty_event_id = next_event_id++;
+    }
+    commit_state(COMMIT_RESULT, now_ms);
+#else
+    publish_dispense(outcome, now_ms);
+#endif
+}
+
+static void finish_calibration(uint64_t now_ms)
+{
+    controller_state = READY;
+    board_set_led(BOARD_LED_SOLID, now_ms);
+    puts("[controller] READY");
+}
+
+#ifdef PILL_DISPENSER_ENABLE_EEPROM
+static void tick_commit(uint64_t now_ms)
+{
+    BoardCommitStatus status = board_state_commit_status();
+    if (status == BOARD_COMMIT_STATUS_PENDING) {
+        return;
+    }
+    CommitAction action = commit_action;
+    commit_action = COMMIT_NONE;
+    if (status != BOARD_COMMIT_STATUS_COMMITTED) {
+        enter_fault("EEPROM commit failed", now_ms);
+        return;
+    }
+
+    switch (action) {
+    case COMMIT_BOOT:
+        REPORT_EVENT(boot_event_id, BOOT);
+        if (recovery_required) {
+            if (interrupted_event_id != 0) {
+                REPORT_EVENT(interrupted_event_id, INTERRUPTED_TURN);
+            }
+            controller_state = RECOVERY_REQUIRED;
+            board_set_led(BOARD_LED_OFF, now_ms);
+            puts("[controller] RECOVERY_REQUIRED: wheel position requires verification");
+        } else {
+            wait_for_calibration(now_ms);
+        }
+        break;
+    case COMMIT_BEFORE_MOTION:
+        begin_board_motion(snapshot.pending_motion_slot == 0 ? BOARD_MOTION_CALIBRATE :
+                           BOARD_MOTION_DISPENSE, snapshot.pending_motion_event_id, now_ms);
+        break;
+    case COMMIT_CALIBRATED:
+        finish_calibration(now_ms);
+        break;
+    case COMMIT_RESULT:
+        publish_dispense(last_outcome, now_ms);
+        if (next_dispense_at_ms <= now_ms) {
+            schedule_next_dispense(now_ms);
+        }
+        break;
+    case COMMIT_NONE:
+        break;
+    }
+}
+
+static void load_persistent_state(uint64_t now_ms)
+{
+    snapshot = (PersistentSnapshot){ .schema_version = SNAPSHOT_SCHEMA_VERSION };
+    commit_action = COMMIT_NONE;
+    interrupted_event_id = 0;
+    recovery_required = false;
+    switch (board_load_state(&snapshot)) {
+    case BOARD_STATE_VALID:
+        if (snapshot.schema_version != SNAPSHOT_SCHEMA_VERSION ||
+            snapshot.completed_moves > SLOT_COUNT ||
+            snapshot.dispense_log_count > DISPENSE_LOG_CAPACITY ||
+            snapshot.pending_motion_active > 1 || snapshot.pending_motion_slot > SLOT_COUNT ||
+            snapshot.next_event_id == 0 || snapshot.next_event_id > UINT32_MAX) {
+            enter_fault("invalid EEPROM snapshot", now_ms);
+            return;
+        }
+        completed_moves = snapshot.completed_moves;
+        cycle_id = snapshot.cycle_id;
+        next_event_id = snapshot.next_event_id;
+        recovery_required = snapshot.pending_motion_active ||
+            snapshot.resume_phase != RESUME_WAIT_CALIBRATION;
+        break;
+    case BOARD_STATE_UNINITIALIZED:
+        puts("[controller] blank EEPROM: verify empty wheel before SW0");
+        break;
+    default:
+        enter_fault("EEPROM unreadable or corrupt", now_ms);
+        return;
+    }
+    boot_event_id = next_event_id++;
+    if (snapshot.pending_motion_active) {
+        interrupted_event_id = next_event_id++;
+    }
+    commit_state(COMMIT_BOOT, now_ms);
+}
+#endif
 
 static void tick_miss_blinks(uint64_t now_ms)
 {
@@ -202,7 +374,6 @@ static void tick_dispensing(uint64_t now_ms)
 
 void controller_init(uint64_t now_ms)
 {
-    /* Bench profile: begin with an empty wheel. EEPROM recovery is not active. */
     controller_state = BOOT_CHECK;
     cycle_id = 0;
     completed_moves = 0;
@@ -211,8 +382,12 @@ void controller_init(uint64_t now_ms)
     last_outcome = NO_OUTCOME;
     miss_blink_edges_remaining = 0;
     board_init();
+#ifdef PILL_DISPENSER_ENABLE_EEPROM
+    load_persistent_state(now_ms);
+#else
     REPORT_EVENT(next_event_id++, BOOT);
     wait_for_calibration(now_ms);
+#endif
 }
 
 void controller_tick(uint64_t now_ms)
@@ -222,6 +397,12 @@ void controller_tick(uint64_t now_ms)
     telemetry_tick((uint32_t)now_ms);
 #endif
     BoardButtonPress button = board_take_button_press();
+#ifdef PILL_DISPENSER_ENABLE_EEPROM
+    if (commit_action != COMMIT_NONE) {
+        tick_commit(now_ms);
+        return;
+    }
+#endif
     switch (controller_state) {
     case WAIT_CALIBRATION:
         if (button == BOARD_BUTTON_CALIBRATE &&
@@ -234,9 +415,13 @@ void controller_tick(uint64_t now_ms)
         BoardMotionStatus motion = board_motion_status();
         if (motion == BOARD_MOTION_DONE) {
             pending_motion.active = false;
-            controller_state = READY;
-            board_set_led(BOARD_LED_SOLID, now_ms);
-            puts("[controller] READY");
+#ifdef PILL_DISPENSER_ENABLE_EEPROM
+            snapshot.pending_motion_active = false;
+            snapshot.resume_phase = RESUME_READY;
+            commit_state(COMMIT_CALIBRATED, now_ms);
+#else
+            finish_calibration(now_ms);
+#endif
         } else if (motion != BOARD_MOTION_RUNNING) {
             enter_fault("calibration failed", now_ms);
         }
@@ -257,6 +442,7 @@ void controller_tick(uint64_t now_ms)
         tick_dispensing(now_ms);
         break;
     case BOOT_CHECK:
+    case RECOVERY_REQUIRED:
     case FAULT:
         break;
     }

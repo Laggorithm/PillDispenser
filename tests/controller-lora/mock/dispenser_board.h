@@ -7,7 +7,7 @@ typedef enum { BOARD_LED_OFF, BOARD_LED_SOLID, BOARD_LED_BLINK_WAIT } BoardLedPa
 typedef enum { BOARD_MOTION_CALIBRATE, BOARD_MOTION_DISPENSE } BoardMotionKind;
 typedef enum { BOARD_MOTION_ACCEPTED, BOARD_MOTION_BUSY } BoardMotionStartResult;
 typedef enum { BOARD_MOTION_IDLE, BOARD_MOTION_RUNNING, BOARD_MOTION_DONE, BOARD_MOTION_FAULT } BoardMotionStatus;
-typedef enum { BOARD_PILL_PENDING, BOARD_PILL_DETECTED, BOARD_PILL_MISSED, BOARD_PILL_FAULT } BoardPillDetection;
+typedef enum { BOARD_PILL_PENDING, BOARD_PILL_DETECTED, BOARD_PILL_MISSED, BOARD_PILL_FAULT } BoardPillStatus;
 
 void board_init(void);
 void board_tick(uint64_t now_ms);
@@ -17,5 +17,5 @@ BoardMotionStartResult board_start_motion(BoardMotionKind kind, uint8_t slot, ui
 BoardMotionStatus board_motion_status(void);
 void board_stop_motion(void);
 void board_arm_pill_detection(uint64_t event_id, uint64_t now_ms);
-BoardPillDetection board_poll_pill_detection(uint64_t event_id, uint64_t now_ms);
+BoardPillStatus board_poll_pill_detection(uint64_t event_id, uint64_t now_ms);
 #endif

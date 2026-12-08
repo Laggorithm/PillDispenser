@@ -12,7 +12,7 @@ static struct {
     BoardButtonPress button;
     BoardLedPattern led;
     BoardMotionStatus motion;
-    BoardPillDetection hit;
+    BoardPillStatus hit;
     uint64_t armed_id;
     unsigned moves, flashes, stops;
     bool invalid_call;
@@ -89,7 +89,7 @@ void board_arm_pill_detection(uint64_t event_id, uint64_t now_ms)
     board.hit = BOARD_PILL_PENDING;
 }
 
-BoardPillDetection board_poll_pill_detection(uint64_t event_id, uint64_t now_ms)
+BoardPillStatus board_poll_pill_detection(uint64_t event_id, uint64_t now_ms)
 {
     (void)now_ms;
     if (event_id != board.armed_id) {
