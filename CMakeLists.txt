@@ -24,19 +24,34 @@ add_compile_options(-Wall
 
 # Tell CMake where to find the executable source file
 add_executable(${PROJECT_NAME}
-        #lora_telemetry.c
+        dispenser_controller.c
         dispenser_board.c
-        #dispenser_board.h
-        test_main.c
-        # Add main.c or additional .c files here
+        dispenser_board.c
 )
+
+option(PILL_DISPENSER_ENABLE_LORA "Enable LoRaWAN for the bench demo" OFF)
+if(PILL_DISPENSER_ENABLE_LORA)
+    set(app_key "$ENV{PILL_DISPENSER_LORA_APP_KEY}")
+    string(LENGTH "${app_key}" app_key_length)
+    if(NOT app_key_length EQUAL 32 OR NOT app_key MATCHES "^[0-9A-Fa-f]+$")
+        message(FATAL_ERROR "Set PILL_DISPENSER_LORA_APP_KEY to the provisioned 32-digit hex key")
+    endif()
+
+    target_sources(${PROJECT_NAME} PRIVATE lora_telemetry.c)
+    target_link_libraries(${PROJECT_NAME} hardware_uart)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE
+            PILL_DISPENSER_ENABLE_LORA
+            "PILL_DISPENSER_LORA_APP_KEY=\"${app_key}\""
+    )
+endif()
 
 # Allow headers in the project root (such as lora_telemetry.h) to be included directly
 target_include_directories(${PROJECT_NAME} PRIVATE
         ${CMAKE_CURRENT_LIST_DIR}
 )
 
-# Create map/bin/hex/uf2 files
+# The course programs the ELF using SWD and OpenOCD.
+set(PICO_NO_UF2 ON)
 pico_add_extra_outputs(${PROJECT_NAME})
 
 # Link to pico_stdlib and hardware libraries
