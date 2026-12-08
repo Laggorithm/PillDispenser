@@ -25,7 +25,6 @@ add_compile_options(-Wall
 add_executable(${PROJECT_NAME}
         dispenser_controller.c
         dispenser_board.c
-        lora_telemetry.c
 )
 
 option(PILL_DISPENSER_ENABLE_LORA "Enable LoRaWAN for the bench demo" OFF)
@@ -36,7 +35,7 @@ if(PILL_DISPENSER_ENABLE_LORA)
         message(FATAL_ERROR "Set PILL_DISPENSER_LORA_APP_KEY to the provisioned 32-digit hex key")
     endif()
 
-    target_sources(${PROJECT_NAME} lora_telemetry.c)
+    target_sources(${PROJECT_NAME} PRIVATE lora_telemetry.c)
     target_link_libraries(${PROJECT_NAME} hardware_uart)
     target_compile_definitions(${PROJECT_NAME} PRIVATE
             PILL_DISPENSER_ENABLE_LORA

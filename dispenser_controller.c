@@ -51,7 +51,7 @@ static uint64_t next_blink_edge_at_ms;
 
 static void report_event(uint64_t event_id, const char *label
 #ifdef PILL_DISPENSER_ENABLE_LORA
-                         , TelemetryEventType event_type
+                         , EventType event_type
 #endif
 )
 {
@@ -60,19 +60,20 @@ static void report_event(uint64_t event_id, const char *label
            label, event_id, cycle_id, remaining_slots);
 #ifdef PILL_DISPENSER_ENABLE_LORA
     TelemetryEvent event = {
-        .event_id = event_id,
+        .event_id = (uint32_t)event_id,
         .cycle_id = cycle_id,
         .event_type = event_type,
-        .completed_moves = completed_moves
+        .completed_moves = completed_moves,
+        .remaining_slots = remaining_slots
     };
-    if (telemetry_enqueue(event) != TELEMETRY_QUEUED) {
+    if (telemetry_enqueue(event) != ENQUEUE_QUEUED) {
         printf("[controller] telemetry enqueue failed id=%" PRIu64 "\n", event_id);
     }
 #endif
 }
 
 #ifdef PILL_DISPENSER_ENABLE_LORA
-#define REPORT_EVENT(id, kind) report_event((id), #kind, TELEMETRY_EVENT_##kind)
+#define REPORT_EVENT(id, kind) report_event((id), #kind, EVENT_##kind)
 #else
 #define REPORT_EVENT(id, kind) report_event((id), #kind)
 #endif
@@ -218,7 +219,7 @@ void controller_tick(uint64_t now_ms)
 {
     board_tick(now_ms);
 #ifdef PILL_DISPENSER_ENABLE_LORA
-    telemetry_tick(now_ms);
+    telemetry_tick((uint32_t)now_ms);
 #endif
     BoardButtonPress button = board_take_button_press();
     switch (controller_state) {
@@ -266,8 +267,8 @@ int main(void)
     stdio_init_all();
     uint64_t now_ms = to_ms_since_boot(get_absolute_time());
 #ifdef PILL_DISPENSER_ENABLE_LORA
-    const TelemetryConfig config = { .app_key_hex = PILL_DISPENSER_LORA_APP_KEY };
-    telemetry_init(&config, now_ms);
+    const TelemetryConfig config = { .appkey = PILL_DISPENSER_LORA_APP_KEY };
+    telemetry_init(&config, (uint32_t)now_ms);
 #endif
     controller_init(now_ms);
 
