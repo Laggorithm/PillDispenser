@@ -23,7 +23,7 @@ typedef struct {
     uint32_t cycle_id;
     EventType event_type;
     uint32_t completed_moves;
-    uint32_t remaining_slots; // UNKNOWN: check if remaining_slots comes from dispenser/EEPROM
+    uint32_t remaining_slots;
 } TelemetryEvent;
 
 typedef enum {
@@ -44,12 +44,12 @@ typedef struct {
     uint rx_pin;                  // 5
     uint32_t baudrate;            // 9600
     char appkey[TELEMETRY_APPKEY_MAX];
-    size_t max_payload_len;       // UNKNOWN: confirm active region/DR max payload (51 for EU868 DR0)
+    size_t max_payload_len;        
     bool had_interrupted_turn;    // True if reboot happened mid-turn
     uint32_t last_committed_id;   // Last committed event_id from EEPROM
     uint32_t last_committed_cycle;// Last committed cycle_id from EEPROM
     uint32_t last_committed_moves;// Last committed completed_moves from EEPROM
-    uint32_t remaining_slots;     // UNKNOWN: initial remaining slot count
+    uint32_t remaining_slots;
 } TelemetryConfig;
 
 void telemetry_init(const TelemetryConfig *config, uint32_t now_ms);

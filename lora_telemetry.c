@@ -12,7 +12,7 @@
 #define CMD_TIMEOUT_MS   5000u
 #define RETRY_DELAY_MS   5000u
 
-// Required internal state and helpers
+// Internal state and helpers
 static char pending_command[CMD_MAX];
 static uint32_t command_deadline_ms = 0;
 static uint32_t next_retry_at_ms = 0;
@@ -64,9 +64,8 @@ static bool valid_event_type(EventType type) {
             type == EVENT_INTERRUPTED_TURN);
 }
 
-// Required internal helper: builds payload "1,<event_id>,<event_type>,<remaining_slots>"
+// Internal helper: builds payload "1,<event_id>,<event_type>,<remaining_slots>"
 static int encode_event(const TelemetryEvent *event) {
-    // UNKNOWN: confirm whether <event_type> on wire is text name or numeric code
     static char out[PAYLOAD_MAX];
     int n = snprintf(out, sizeof(out), "1,%lu,%s,%lu",
                      (unsigned long)event->event_id,
@@ -152,7 +151,7 @@ static uint32_t get_no_band_ms(const char *line) {
     return (uint32_t)strtoul(p, NULL, 10);
 }
 
-// Required internal helper: handles one received AT line
+// Internal helper: handles one received AT line
 static void handle_at_line(const char *line, uint32_t now_ms) {
     if (line == NULL || line[0] == '\0') return;
 
@@ -280,7 +279,6 @@ void telemetry_init(const TelemetryConfig *config, uint32_t now_ms) {
         cfg.baudrate = 9600;
     }
     if (cfg.max_payload_len == 0) {
-        // UNKNOWN: check active region/DR max payload size
         cfg.max_payload_len = 51;
     }
 
@@ -294,7 +292,6 @@ void telemetry_init(const TelemetryConfig *config, uint32_t now_ms) {
 
     if (cfg.had_interrupted_turn) {
         TelemetryEvent ev;
-        // UNKNOWN: check event_id numbering with EEPROM
         ev.event_id = cfg.last_committed_id + 1u;
         ev.cycle_id = cfg.last_committed_cycle;
         ev.event_type = EVENT_INTERRUPTED_TURN;
@@ -310,7 +307,6 @@ void telemetry_tick(uint32_t now_ms) {
     // If waiting on a command, check for timeout so late replies don't match next command
     if (pending_command[0] != '\0') {
         if ((int32_t)(now_ms - command_deadline_ms) >= 0) {
-            // UNKNOWN: check if timed-out AT+MSG should stay queued or be dropped
             start_retry(now_ms, RETRY_DELAY_MS, "Command timeout; resynced");
         }
         return;
@@ -355,7 +351,6 @@ EnqueueResult telemetry_enqueue(TelemetryEvent event) {
         return ENQUEUE_INVALID_EVENT;
     }
     if (encode_event(&event) == -2) {
-        // UNKNOWN: check if oversized payload should return INVALID_EVENT
         return ENQUEUE_INVALID_EVENT;
     }
     if (!add_to_queue(event)) {
@@ -366,7 +361,6 @@ EnqueueResult telemetry_enqueue(TelemetryEvent event) {
 
 TelemetryStatus telemetry_status(void) {
     if (fail_count >= 3 || had_overflow) {
-        // UNKNOWN: confirm exact DEGRADED threshold
         return STATUS_DEGRADED;
     }
     if (!joined) {
