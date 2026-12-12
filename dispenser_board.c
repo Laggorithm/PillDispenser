@@ -10,23 +10,23 @@
 #define SW2_PIN 7
 
 // LED pins
-#define LED0_PIN 22 // should be 20?
+#define LED0_PIN 22
 #define LED1_PIN 21
-#define LED2_PIN 20 // should be 22?
+#define LED2_PIN 20
 
 // PWM for LED
 #define PWM_CLKDIV 125
 #define PWM_WRAP 999
 #define DEFAULT_BRIGHTNESS 100
 
-
+// GPIO pins for stepper motor
 #define IN1_PIN 2
 #define IN2_PIN 3
 #define IN3_PIN 6
 #define IN4_PIN 13
 
-#define PIEZO_PIN 27 //
-#define OPTO_PIN 28  //
+#define PIEZO_PIN 27
+#define OPTO_PIN 28
 
 // EEPROM J1/I2C0
 #define EEPROM_I2C_ID i2c0
@@ -61,8 +61,8 @@ static const uint16_t state_slot_addresses[2] = { 0x0000u, 0x0800u };
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;
-    uint32_t commit_marker; // always write last!
-    uint16_t crc16;         // count from payload
+    uint32_t commit_marker; // Always write last!
+    uint16_t crc16;         // Count from payload
     uint16_t payload_size;
     PersistentSnapshot payload;
 } EepromSnapshotRecord;
@@ -149,6 +149,7 @@ static volatile bool opto_falling_edge = false;
 static volatile bool piezo_armed_irq = false;
 static volatile bool piezo_impact_irq = false;
 
+// Handles interrupts from opto and piezo sensors
 static void board_gpio_irq_handler(uint gpio, uint32_t events) {
     if (gpio == OPTO_PIN && (events & GPIO_IRQ_EDGE_FALL)) {
         opto_falling_edge = true;
@@ -159,8 +160,9 @@ static void board_gpio_irq_handler(uint gpio, uint32_t events) {
     }
 }
 
-// --- CRC16 ja timeout-protected EEPROM I2C ---
+// --- CRC16 & timeout-protected EEPROM I2C ---
 
+// Calculates CRC16 to check EEPROM data
 static uint16_t compute_crc16(const uint8_t *data_p, size_t length) {
     uint8_t x;
     uint16_t crc = 0xFFFFu;
@@ -174,6 +176,7 @@ static uint16_t compute_crc16(const uint8_t *data_p, size_t length) {
     return crc;
 }
 
+// Reads data from EEPROM to buffer
 static bool eeprom_read_raw(uint16_t address, uint8_t *data, size_t length) {
     if (data == NULL || length == 0u || ((uint32_t)address + length) > EEPROM_TOTAL_BYTES) {
         return false;
@@ -185,18 +188,16 @@ static bool eeprom_read_raw(uint16_t address, uint8_t *data, size_t length) {
     };
     const uint32_t timeout_us = EEPROM_I2C_TIMEOUT_US + (uint32_t)length * 250u;
 
-    if (i2c_write_timeout_us(EEPROM_I2C_ID, eeprom_address, addr_buf, sizeof(addr_buf),
-                             true, EEPROM_I2C_TIMEOUT_US) != (int)sizeof(addr_buf)) {
+    if (i2c_write_timeout_us(EEPROM_I2C_ID, eeprom_address, addr_buf, sizeof(addr_buf), true, EEPROM_I2C_TIMEOUT_US) != (int)sizeof(addr_buf)) {
         return false;
     }
-    if (i2c_read_timeout_us(EEPROM_I2C_ID, eeprom_address, data, length,
-                            false, timeout_us) != (int)length) {
+    if (i2c_read_timeout_us(EEPROM_I2C_ID, eeprom_address, data, length, false, timeout_us) != (int)length) {
         return false;
     }
     return true;
 }
 
-// sends at most one 64 byte at a time
+// Writes at most one 64 byte at a time
 static bool eeprom_send_page_chunk(uint16_t *addr, const uint8_t *src, size_t *offset, size_t total_len) {
     size_t remaining = total_len - *offset;
     uint16_t page_offset = (uint16_t)(*addr % eeprom_page_size_bytes);
@@ -208,8 +209,7 @@ static bool eeprom_send_page_chunk(uint16_t *addr, const uint8_t *src, size_t *o
     tx_buf[1] = (uint8_t)(*addr & 0xFFu);
     memcpy(&tx_buf[2], &src[*offset], chunk_len);
 
-    int written = i2c_write_timeout_us(EEPROM_I2C_ID, eeprom_address, tx_buf, 2u + chunk_len,
-                                       false, EEPROM_I2C_TIMEOUT_US);
+    int written = i2c_write_timeout_us(EEPROM_I2C_ID, eeprom_address, tx_buf, 2u + chunk_len, false, EEPROM_I2C_TIMEOUT_US);
     if (written != (int)(2u + chunk_len)) {
         return false;
     }
@@ -219,12 +219,13 @@ static bool eeprom_send_page_chunk(uint16_t *addr, const uint8_t *src, size_t *o
     return true;
 }
 
+// Check if EEPROM is ready after write to receive new commands
 static bool eeprom_poll_ack_ready(void) {
     uint8_t dummy = 0u;
-    return (i2c_read_timeout_us(EEPROM_I2C_ID, eeprom_address, &dummy, 1,
-                                false, EEPROM_I2C_TIMEOUT_US) == 1);
+    return (i2c_read_timeout_us(EEPROM_I2C_ID, eeprom_address, &dummy, 1, false, EEPROM_I2C_TIMEOUT_US) == 1);
 }
 
+// Check if buffer contains only 0xFF bytes
 static bool is_buffer_erased_ff(const uint8_t *buf, size_t len) {
     for (size_t i = 0u; i < len; i++) {
         if (buf[i] != 0xFFu) {
@@ -234,6 +235,7 @@ static bool is_buffer_erased_ff(const uint8_t *buf, size_t len) {
     return true;
 }
 
+// Check if data read from EEPROM is valid and usable
 static bool is_record_valid(const EepromSnapshotRecord *rec) {
     if (rec->magic != SNAPSHOT_SLOT_MAGIC) {
         return false;
@@ -254,12 +256,14 @@ static bool is_record_valid(const EepromSnapshotRecord *rec) {
 
 // --- GPIO-, Rotor, and LED initializations ---
 
+// Initialize buttons and pull-up
 static void init_button_pin(uint pin) {
     gpio_init(pin);
     gpio_set_dir(pin, GPIO_IN);
     gpio_pull_up(pin);
 }
 
+// Initialize LEDs
 static void init_leds_pwm(void) {
     pwm_config config = pwm_get_default_config();
     pwm_config_set_clkdiv_int(&config, PWM_CLKDIV);
@@ -277,6 +281,7 @@ static void init_leds_pwm(void) {
     pwm_set_gpio_level(LED2_PIN, 0);
 }
 
+// Frees stepper motor coils
 static void motor_coils_off(void) {
     gpio_put(IN1_PIN, 0);
     gpio_put(IN2_PIN, 0);
@@ -284,6 +289,7 @@ static void motor_coils_off(void) {
     gpio_put(IN4_PIN, 0);
 }
 
+// One half-step for motor
 static void motor_step_once(void) {
     board_ctx.step_index = (uint8_t)((board_ctx.step_index + 1u) % 8u);
     gpio_put(IN1_PIN, half_step_seq[board_ctx.step_index][0]);
@@ -292,6 +298,7 @@ static void motor_step_once(void) {
     gpio_put(IN4_PIN, half_step_seq[board_ctx.step_index][3]);
 }
 
+// Marks the movement as completed successfully
 static void finish_motion_done(uint64_t now_ms) {
     motor_coils_off();
     board_ctx.motion_phase = MOTION_PHASE_NONE;
@@ -300,6 +307,7 @@ static void finish_motion_done(uint64_t now_ms) {
     board_ctx.release_point_reached = true;
 }
 
+// Marks the movent as failed
 static void finish_motion_fault(uint64_t now_ms) {
     motor_coils_off();
     board_ctx.motion_phase = MOTION_PHASE_NONE;
@@ -307,6 +315,7 @@ static void finish_motion_fault(uint64_t now_ms) {
     board_ctx.motion_finished_ms = now_ms;
 }
 
+// Checks for a new button press after debounce
 static bool update_button(button_debounce_t *btn, uint64_t now_ms) {
     bool current_pressed = !gpio_get(btn->pin);
 
@@ -327,6 +336,7 @@ static bool update_button(button_debounce_t *btn, uint64_t now_ms) {
     return false;
 }
 
+// Updates LED1 based on current pattern
 static void update_led(uint64_t now_ms) {
     uint64_t elapsed = now_ms - board_ctx.led_pattern_started_ms;
     bool led_on = false;
@@ -361,6 +371,7 @@ static void update_led(uint64_t now_ms) {
     pwm_set_gpio_level(LED1_PIN, led_on ? DEFAULT_BRIGHTNESS : 0);
 }
 
+// Handles motor calibration and dispensing movements
 static void update_motion(uint64_t now_ms) {
     if (board_ctx.motion_status != BOARD_MOTION_RUNNING) {
         return;
@@ -458,11 +469,13 @@ static void update_motion(uint64_t now_ms) {
 }
 
 // Non-blocking EEPROM-commit-state machine
+// Interrupts EEPROM writing in error mode
 static void fail_eeprom_commit(void) {
     board_ctx.commit_step = COMMIT_STEP_IDLE;
     board_ctx.commit_status = BOARD_COMMIT_STATUS_IO_ERROR;
 }
 
+// Updates EEPROM-commit-state
 static void update_eeprom_commit(uint64_t now_ms) {
     if (board_ctx.commit_status != BOARD_COMMIT_STATUS_PENDING) {
         return;
@@ -474,17 +487,14 @@ static void update_eeprom_commit(uint64_t now_ms) {
         case COMMIT_STEP_IDLE:
             break;
 
+            // Clear the old commit marker before writing new data
         case COMMIT_STEP_INVALIDATE_START: {
-            // 1. Annull the commit_marker from the target slot before writing other data
             uint32_t invalid_marker = SNAPSHOT_COMMIT_INVALID;
             board_ctx.write_addr = (uint16_t)(slot_base + offsetof(EepromSnapshotRecord, commit_marker));
             board_ctx.write_offset = 0u;
             board_ctx.write_total = sizeof(invalid_marker);
 
-            if (!eeprom_send_page_chunk(&board_ctx.write_addr,
-                                        (const uint8_t *)&invalid_marker,
-                                        &board_ctx.write_offset,
-                                        board_ctx.write_total)) {
+            if (!eeprom_send_page_chunk(&board_ctx.write_addr, (const uint8_t *)&invalid_marker, &board_ctx.write_offset, board_ctx.write_total)) {
                 fail_eeprom_commit();
                 return;
             }
@@ -504,12 +514,9 @@ static void update_eeprom_commit(uint64_t now_ms) {
             }
             break;
 
+            // Write the EEPROM record in chunks
         case COMMIT_STEP_PAYLOAD_CHUNK:
-            // 2. Write magic, CRC16, version, sequence number and payload 64B
-            if (!eeprom_send_page_chunk(&board_ctx.write_addr,
-                                        (const uint8_t *)&board_ctx.staging_record,
-                                        &board_ctx.write_offset,
-                                        board_ctx.write_total)) {
+            if (!eeprom_send_page_chunk(&board_ctx.write_addr, (const uint8_t *)&board_ctx.staging_record, &board_ctx.write_offset, board_ctx.write_total)) {
                 fail_eeprom_commit();
                 return;
             }
@@ -529,17 +536,14 @@ static void update_eeprom_commit(uint64_t now_ms) {
             }
             break;
 
+            // Write the valid commit marker last
         case COMMIT_STEP_MARKER_START: {
-            // 3. Lastly write a valid commit_marker
             uint32_t valid_marker = SNAPSHOT_COMMIT_VALID;
             board_ctx.write_addr = (uint16_t)(slot_base + offsetof(EepromSnapshotRecord, commit_marker));
             board_ctx.write_offset = 0u;
             board_ctx.write_total = sizeof(valid_marker);
 
-            if (!eeprom_send_page_chunk(&board_ctx.write_addr,
-                                        (const uint8_t *)&valid_marker,
-                                        &board_ctx.write_offset,
-                                        board_ctx.write_total)) {
+            if (!eeprom_send_page_chunk(&board_ctx.write_addr, (const uint8_t *)&valid_marker, &board_ctx.write_offset, board_ctx.write_total)) {
                 fail_eeprom_commit();
                 return;
             }
@@ -556,8 +560,8 @@ static void update_eeprom_commit(uint64_t now_ms) {
             }
             break;
 
+            // Read the record back and check its validity
         case COMMIT_STEP_VERIFY: {
-            // 4. Read the slot back and verify integrity before COMMITED-state
             EepromSnapshotRecord verify_rec;
             if (!eeprom_read_raw(slot_base, (uint8_t *)&verify_rec, sizeof(verify_rec))) {
                 fail_eeprom_commit();
@@ -582,6 +586,7 @@ static void update_eeprom_commit(uint64_t now_ms) {
 
 // --- Public API ---
 
+// Initializes all dispenser board hardware
 void board_init(void) {
     init_button_pin(SW0_PIN);
     init_button_pin(SW1_PIN);
@@ -659,6 +664,7 @@ void board_init(void) {
     board_ctx.target_slot_index = 0u;
 }
 
+// Updates timed operations, buttons, LEDs and State Machine
 void board_tick(uint64_t now_ms) {
     if (update_button(&board_ctx.sw0, now_ms)) {
         board_ctx.pending_calibrate = true;
@@ -672,6 +678,7 @@ void board_tick(uint64_t now_ms) {
     update_led(now_ms);
 }
 
+// Returns latest button press that was not handled
 BoardButtonPress board_take_button_press(void) {
     if (board_ctx.pending_calibrate) {
         board_ctx.pending_calibrate = false;
@@ -684,9 +691,9 @@ BoardButtonPress board_take_button_press(void) {
     return BOARD_BUTTON_NONE;
 }
 
+// Updates LED1
 void board_set_led(BoardLedPattern pattern, uint64_t now_ms) {
-    if (pattern == BOARD_LED_BLINK_MISSED_FIVE &&
-        board_ctx.led_pattern == BOARD_LED_BLINK_MISSED_FIVE) {
+    if (pattern == BOARD_LED_BLINK_MISSED_FIVE && board_ctx.led_pattern == BOARD_LED_BLINK_MISSED_FIVE) {
         return;
     }
 
@@ -698,6 +705,7 @@ void board_set_led(BoardLedPattern pattern, uint64_t now_ms) {
     update_led(now_ms);
 }
 
+// Starts calibration or dispensing movement
 BoardMotionStartResult board_start_motion(BoardMotionKind motion_kind, uint8_t target_slot, uint64_t now_ms) {
     if (board_ctx.motion_status == BOARD_MOTION_RUNNING) {
         return BOARD_MOTION_BUSY;
@@ -738,16 +746,19 @@ BoardMotionStartResult board_start_motion(BoardMotionKind motion_kind, uint8_t t
     return BOARD_MOTION_REJECTED;
 }
 
+// Returns motor status
 BoardMotionStatus board_motion_status(void) {
     return board_ctx.motion_status;
 }
 
+// Stops ongoing movement immediately
 void board_stop_motion(void) {
     motor_coils_off();
     board_ctx.motion_phase = MOTION_PHASE_NONE;
     board_ctx.motion_status = BOARD_MOTION_IDLE;
 }
 
+// Arms the piezo sensor to detect a falling pill
 void board_arm_pill_detection(uint64_t event_id, uint64_t now_ms) {
     (void)now_ms;
     piezo_armed_irq = false;
@@ -760,6 +771,7 @@ void board_arm_pill_detection(uint64_t event_id, uint64_t now_ms) {
     piezo_armed_irq = true;
 }
 
+// Checks if a pill has been detected, no detection or an error has occurred
 BoardPillStatus board_poll_pill_detection(uint64_t event_id, uint64_t now_ms) {
     if (!board_ctx.pill_armed || board_ctx.armed_event_id != event_id) {
         return BOARD_PILL_FAULT;
@@ -790,6 +802,7 @@ BoardPillStatus board_poll_pill_detection(uint64_t event_id, uint64_t now_ms) {
 
 // --- Persistence API (EEPROM) ---
 
+// Loads latest valid snapshot from EEPROM
 BoardLoadResult board_load_state(PersistentSnapshot *out_snapshot) {
     if (out_snapshot == NULL) {
         return BOARD_STATE_IO_ERROR;
@@ -840,6 +853,7 @@ BoardLoadResult board_load_state(PersistentSnapshot *out_snapshot) {
     return BOARD_STATE_CORRUPT;
 }
 
+// Starts writing a new snapshot into EEPROM
 BoardCommitStartResult board_begin_state_commit(const PersistentSnapshot *snapshot) {
     if (snapshot == NULL) {
         return BOARD_COMMIT_IO_ERROR;
@@ -860,14 +874,14 @@ BoardCommitStartResult board_begin_state_commit(const PersistentSnapshot *snapsh
     board_ctx.staging_record.commit_marker = SNAPSHOT_COMMIT_INVALID; // Write as valid last
     board_ctx.staging_record.payload_size = sizeof(PersistentSnapshot);
     board_ctx.staging_record.payload = *snapshot;
-    board_ctx.staging_record.crc16 = compute_crc16((const uint8_t *)&board_ctx.staging_record.payload,
-                                                   sizeof(PersistentSnapshot));
+    board_ctx.staging_record.crc16 = compute_crc16((const uint8_t *)&board_ctx.staging_record.payload, sizeof(PersistentSnapshot));
 
     board_ctx.commit_status = BOARD_COMMIT_STATUS_PENDING;
     board_ctx.commit_step = COMMIT_STEP_INVALIDATE_START;
     return BOARD_COMMIT_ACCEPTED;
 }
 
+// Returns the status of the ongoing EEPROM write
 BoardCommitStatus board_state_commit_status(void) {
     return board_ctx.commit_status;
 }
